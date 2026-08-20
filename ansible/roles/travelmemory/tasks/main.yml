@@ -1,0 +1,171 @@
+---
+# ============================================================
+# TravelMemory Application Directory
+# ============================================================
+
+- name: Create application directory
+  ansible.builtin.file:
+    path: /opt/travelmemory
+    state: directory
+    owner: ubuntu
+    group: ubuntu
+    mode: '0755'
+
+- name: Set application ownership
+  ansible.builtin.file:
+    path: /opt/travelmemory
+    owner: ubuntu
+    group: ubuntu
+    recurse: yes
+
+
+# ============================================================
+# Copy TravelMemory Application
+# ============================================================
+
+- name: Copy TravelMemory application
+  ansible.builtin.copy:
+    src: "{{ playbook_dir }}/../app/TravelMemory/"
+    dest: /opt/travelmemory/
+    owner: ubuntu
+    group: ubuntu
+    mode: preserve
+
+
+# ============================================================
+# Backend Configuration
+# ============================================================
+
+- name: Install backend dependencies
+  community.general.npm:
+    path: /opt/travelmemory/backend
+    production: yes
+  become_user: ubuntu
+
+- name: Create backend environment file
+  ansible.builtin.template:
+    src: backend.env.j2
+    dest: /opt/travelmemory/backend/.env
+    owner: ubuntu
+    group: ubuntu
+    mode: '0600'
+
+
+# ============================================================
+# PM2
+# ============================================================
+
+- name: Install PM2
+  community.general.npm:
+    name: pm2
+    global: yes
+
+- name: Remove existing TravelMemory PM2 process
+  ansible.builtin.command:
+    cmd: pm2 delete travelmemory-backend
+  become_user: ubuntu
+  failed_when: false
+  changed_when: false
+
+- name: Start TravelMemory backend with PM2
+  ansible.builtin.command:
+    cmd: pm2 start index.js --name travelmemory-backend
+    chdir: /opt/travelmemory/backend
+  become_user: ubuntu
+
+- name: Save PM2 process list
+  ansible.builtin.command:
+    cmd: pm2 save
+  become_user: ubuntu
+
+
+# ============================================================
+# Backend Health Check
+# ============================================================
+
+- name: Wait for TravelMemory backend to start
+  ansible.builtin.wait_for:
+    host: 127.0.0.1
+    port: 3001
+    delay: 2
+    timeout: 30
+
+- name: Verify TravelMemory backend health
+  ansible.builtin.uri:
+    url: http://127.0.0.1:3001/hello
+    method: GET
+    status_code: 200
+    return_content: true
+
+- name: Display TravelMemory backend status
+  ansible.builtin.debug:
+    msg: "TravelMemory backend is running successfully on port 3001"
+
+
+# ============================================================
+# Nginx
+# ============================================================
+
+- name: Install Nginx
+  ansible.builtin.apt:
+    name: nginx
+    state: present
+    update_cache: yes
+
+- name: Create frontend environment file
+  ansible.builtin.copy:
+    dest: /opt/travelmemory/frontend/.env
+    content: |
+      REACT_APP_BACKEND_URL=http://13.201.39.132:3001
+    owner: ubuntu
+    group: ubuntu
+    mode: '0644'
+
+- name: Install frontend dependencies
+  community.general.npm:
+    path: /opt/travelmemory/frontend
+  become_user: ubuntu
+
+- name: Build TravelMemory frontend
+  ansible.builtin.command:
+    cmd: npm run build
+    chdir: /opt/travelmemory/frontend
+  become_user: ubuntu
+
+
+# ============================================================
+# Nginx Configuration
+# ============================================================
+
+- name: Configure Nginx for TravelMemory
+  ansible.builtin.template:
+    src: nginx-travelmemory.conf.j2
+    dest: /etc/nginx/sites-available/travelmemory
+    owner: root
+    group: root
+    mode: '0644'
+  notify: Restart Nginx
+
+- name: Enable TravelMemory Nginx site
+  ansible.builtin.file:
+    src: /etc/nginx/sites-available/travelmemory
+    dest: /etc/nginx/sites-enabled/travelmemory
+    state: link
+  notify: Restart Nginx
+
+- name: Remove default Nginx site
+  ansible.builtin.file:
+    path: /etc/nginx/sites-enabled/default
+    state: absent
+  notify: Restart Nginx
+
+- name: Validate Nginx configuration
+  ansible.builtin.command:
+    cmd: nginx -t
+  changed_when: false
+
+- name: Ensure Nginx is running
+  ansible.builtin.service:
+    name: nginx
+    state: started
+    enabled: yes

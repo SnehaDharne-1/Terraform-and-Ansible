@@ -1,0 +1,13 @@
+---
+- name: Configure MongoDB server
+  hosts: database
+  become: yes
+  roles:
+    - mongodb
+
+- name: Configure TravelMemory web server
+  hosts: web
+  become: yes
+  roles:
+    - nodejs
+    - travelmemory
